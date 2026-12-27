@@ -415,6 +415,9 @@ def main() -> int:
                         help="Print the message instead of sending it via Telegram.")
     parser.add_argument("--tomorrow", action="store_true",
                         help="With --dry-run, show tomorrow's events.")
+    parser.add_argument("--send-daily", action="store_true",
+                        help="Send today's message once to TELEGRAM_CHAT_ID "
+                             "and exit (for GitHub Actions / cron).")
     args = parser.parse_args()
 
     tz_name = os.environ.get("TIMEZONE", "Asia/Dubai")
@@ -429,6 +432,14 @@ def main() -> int:
         print("TELEGRAM_BOT_TOKEN is not set. Create a bot with @BotFather "
               "and export its token.", file=sys.stderr)
         return 1
+    if args.send_daily:
+        chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        if not chat_id:
+            print("TELEGRAM_CHAT_ID is not set.", file=sys.stderr)
+            return 1
+        send_message(token, chat_id, daily_message(tz, tz_name, 0))
+        print("Daily message sent.")
+        return 0
     run_bot(token, tz, tz_name)
     return 0
 
