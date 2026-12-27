@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """تنبيهات أحداث beIN SPORTS اللايف قبل ما تبلش.
 
-يقرأ جدول بث beIN MENA من الـ API اللي بيغذّي صفحة tv-guide،
-وبيبعت تنبيه تيليغرام لكل حدث لايف بيبلش خلال نافذة التنبيه.
-القنوات العربية بس، بدون قناة الأخبار والنشرات.
+يقرأ جدول بث beIN من دليل bein.com الرسمي (أحدث من دليل
+beinsports.com اللي غلّط بقناة حدث NFL)، وبيبعت تنبيه تيليغرام
+لكل حدث لايف بيبلش خلال نافذة التنبيه. القنوات العربية بس،
+بدون قناة الأخبار والنشرات. دليل beinsports.com احتياطي بس.
 
 التشغيل على GitHub Actions مرة بالساعة بوضع --loop: الشغلة بتضل
 صاحية وبتفحص كل دقيقة وبتبعت التنبيه قبل الحدث بحوالي ربع ساعة،
 لأنو cron الـ 5 دقائق على GitHub ما بيشتغل فعليًا كل 5 دقائق.
 ملف حالة (sent.json) بينحفظ بالـ cache حتى ما يتكرر نفس التنبيه.
 """
+import html
 import json
 import os
+import re
 import sys
 import time
 import urllib.request
@@ -77,16 +80,86 @@ def channel_events(channel, start_after, start_before):
     return events
 
 
-def upcoming_live_events(now):
-    channels = arabic_channels()
-    start_after = now - timedelta(minutes=5)
-    start_before = now + timedelta(minutes=WINDOW_MAX + 5)
+QATAR = ZoneInfo("Asia/Qatar")
+
+# اسم القناة من اسم ملف شعارها بدليل bein.com.
+LOGO_CHANNELS = [
+    (r"SPORTS_FTA", "beIN SPORTS"),
+    (r"4k_DIGITAL", "beIN 4K"),
+    (r"SPORTS66", "beIN SPORTS 6"),
+    (r"SPORTS_MAX(\d)", r"beIN SPORTS MAX \1"),
+    (r"SPORTS_XTRA_?0?(\d)", r"beIN SPORTS XTRA \1"),
+    (r"SPORTSXTRA(\d)", r"beIN SPORTS XTRA \1"),
+    (r"SPORTS(\d)_DIGITAL", r"beIN SPORTS \1"),
+    (r"beINSPORTS(\d)\.png", r"beIN SPORTS \1"),
+]
+
+
+def channel_from_logo(url):
+    name = url.rsplit("/", 1)[-1]
+    if any(x in name for x in ("ENGLISH", "FRENCH", "NEWS", "Alkass")):
+        return None
+    for pattern, repl in LOGO_CHANNELS:
+        m = re.search(pattern, name)
+        if m:
+            return m.expand(repl) if "\\" in repl else repl
+    return None
+
+
+def bein_com_events(now):
+    """أحداث لايف من دليل bein.com الرسمي (توقيت قطر)."""
     events = []
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        for result in pool.map(
-                lambda c: channel_events(c, start_after, start_before),
-                channels):
-            events.extend(result)
+    for offset in (0, 1):
+        day = now.astimezone(QATAR).date() + timedelta(days=offset)
+        url = ("https://www.bein.com/en/epg-ajax-template/?action=epg_fetch"
+               f"&category=sports&cdate={day.isoformat()}&language=EN"
+               "&loadindex=0&mins=00&offset=0&postid=25356"
+               "&serviceidentity=bein.net")
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            page = resp.read().decode("utf-8", "ignore")
+        for m in re.finditer(
+                r"<li live='1'[^>]*data-img='([^']*)'[^>]*"
+                r"category='([^']*)'[^>]*>(.*?)</li>", page, re.S):
+            channel = channel_from_logo(m.group(1))
+            if not channel:
+                continue
+            title_m = re.search(r"class=title>([^<]*)", m.group(3))
+            prog = re.search(r"data-start='([^']*)'", m.group(3))
+            if not title_m or not prog:
+                continue
+            try:
+                start = datetime.strptime(
+                    prog.group(1), "%Y-%m-%d %H:%M:%S").replace(
+                        tzinfo=QATAR).astimezone(timezone.utc)
+            except ValueError:
+                continue
+            title = html.unescape(title_m.group(1)).strip()
+            events.append({
+                "id": f"bein.com|{channel}|{title}|{prog.group(1)}",
+                "title": title,
+                "category": html.unescape(m.group(2)).strip(),
+                "channel": channel,
+                "start": start,
+            })
+    return events
+
+
+def upcoming_live_events(now):
+    try:
+        events = bein_com_events(now)
+    except Exception as exc:
+        print(f"Warning: bein.com guide failed: {exc}", file=sys.stderr)
+        events = []
+    if not events:
+        channels = arabic_channels()
+        start_after = now - timedelta(minutes=5)
+        start_before = now + timedelta(minutes=WINDOW_MAX + 5)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for result in pool.map(
+                    lambda c: channel_events(c, start_after, start_before),
+                    channels):
+                events.extend(result)
     lo = now + timedelta(minutes=WINDOW_MIN)
     hi = now + timedelta(minutes=WINDOW_MAX)
     due = [e for e in events if lo <= e["start"] <= hi]
