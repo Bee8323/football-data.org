@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""تنبيهات أحداث beIN SPORTS اللايف قبل ربع ساعة تقريبًا.
+"""تنبيهات أحداث beIN SPORTS اللايف قبل ما تبلش.
 
 يقرأ جدول بث beIN MENA من الـ API اللي بيغذّي صفحة tv-guide،
 وبيبعت تنبيه تيليغرام لكل حدث لايف بيبلش خلال نافذة التنبيه.
@@ -21,9 +21,12 @@ BASE = "https://www.beinsports.com/api/opta"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; bein-alerts-bot/1.0)"}
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Dubai"))
 STATE_FILE = Path(__file__).resolve().parent / "sent.json"
-# نافذة التنبيه: أحداث بتبلش بعد 10 لـ 20 دقيقة (الهدف ربع ساعة).
-WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "10"))
-WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "20"))
+# نافذة التنبيه: GitHub Actions ما بيشغّل cron الـ 5 دقائق فعليًا كل
+# 5 دقائق (الملاحظ 36-55 دقيقة بين التشغيلات)، فنافذة 10-20 دقيقة
+# بتفوّت أغلب الأحداث. النافذة الواسعة بتضمن تشغيل واحد على الأقل
+# قبل الحدث، ونص التنبيه بيقول كم دقيقة ضل فعليًا.
+WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "-5"))
+WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "65"))
 
 
 def http_get_json(url):
@@ -155,10 +158,19 @@ def save_sent(sent):
     STATE_FILE.write_text(json.dumps(sorted(sent)[-500:]))
 
 
-def format_alert(event):
+def format_alert(event, now=None):
     start_local = event["start"].astimezone(TZ)
+    mins = None
+    if now is not None:
+        mins = round((event["start"] - now).total_seconds() / 60)
+    if mins is None:
+        headline = "🔴 حدث لايف قريب"
+    elif mins > 2:
+        headline = f"🔴 حدث لايف بيبلش بعد {mins} دقيقة تقريبًا"
+    else:
+        headline = "🔴 حدث لايف بلّش هلق"
     lines = [
-        "🔴 حدث لايف بعد ربع ساعة تقريبًا",
+        headline,
         "",
         f"🏆 {event['title']}",
     ]
@@ -207,7 +219,7 @@ def main():
     new = [e for e in events if not any(i in sent for i in e["ids"])]
     print(f"{len(events)} live event(s) in window, {len(new)} new alert(s).")
     for event in new:
-        text = format_alert(event)
+        text = format_alert(event, now)
         if dry_run:
             print("---\n" + text)
         else:

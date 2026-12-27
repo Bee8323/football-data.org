@@ -31,6 +31,7 @@ Usage:
 """
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import sys
@@ -232,6 +233,84 @@ def fetch_tvevents(target: date, tz: ZoneInfo, selected: list[str]) -> list[dict
     return events
 
 
+BEIN_BASE = "https://www.beinsports.com/api/opta"
+
+def _team_tokens(name: str) -> set[str]:
+    cleaned = name.lower().replace("-", " ").replace(".", " ")
+    drop = {"al", "fc", "club", "riyadh", "ksa", "uae"}
+    return {w.strip("()") for w in cleaned.split()
+            if w.strip("()") and w.strip("()") not in drop}
+
+def bein_exact_arab_channels(events: list[dict], target: date,
+                             tz: ZoneInfo) -> None:
+    """Fill missing exact Arab channels from beIN's own TV guide.
+
+    TVEvents sometimes has no Arab listing (e.g. AFC matches). beIN's
+    guide lists the exact numbered channel, so match live programmes
+    by team names and use that channel instead of the generic fallback.
+    """
+    missing = [e for e in events if not e.get("channels", {}).get("arab")]
+    if not missing:
+        return
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; football-bot/1.0)"}
+    try:
+        data = http_get_json(f"{BEIN_BASE}/tv-channel?region=en-mena",
+                             headers=headers)
+    except Exception as exc:
+        print(f"Warning: beIN channels failed: {exc}", file=sys.stderr)
+        return
+    channels = [c for c in data.get("rows", [])
+                if " EN " not in c.get("name", "")
+                and not c.get("name", "").endswith(" EN")
+                and " FR " not in c.get("name", "")
+                and not c.get("name", "").endswith(" FR")
+                and "NEWS" not in c.get("name", "")]
+    day_start = datetime(target.year, target.month, target.day, tzinfo=tz)
+    start_after = (day_start - timedelta(hours=2)).astimezone(timezone.utc)
+    start_before = (day_start + timedelta(days=1)).astimezone(timezone.utc)
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S.000")
+
+    def channel_events(channel):
+        url = (f"{BEIN_BASE}/tv-event?&startBefore={fmt(start_before)}Z"
+               f"&endAfter={fmt(start_after)}Z&channelIds={channel['id']}")
+        try:
+            rows = http_get_json(url, headers=headers).get("rows", [])
+        except Exception:
+            return []
+        return [(channel["name"], r.get("title", ""))
+                for r in rows if r.get("live")]
+
+    programmes = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for result in pool.map(channel_events, channels):
+            programmes.extend(result)
+    for event in missing:
+        parts = event["title"].split(" × ")
+        if len(parts) != 2:
+            continue
+        home, away = (_team_tokens(parts[0]), _team_tokens(parts[1]))
+        found = []
+        for channel_name, title in programmes:
+            head = title.split(" - ")[0]
+            for sep in (" vs ", " @ ", " v "):
+                if sep in head:
+                    b_home, b_away = (_team_tokens(x)
+                                       for x in head.split(sep, 1))
+                    break
+            else:
+                continue
+            if home & b_home and away & b_away:
+                name = channel_name.strip()
+                if name.startswith("beIN SPORTS ") and \
+                        name.rsplit(" ", 1)[-1].isdigit():
+                    name = "beIN Sport " + name.rsplit(" ", 1)[-1]
+                if name not in found:
+                    found.append(name)
+        if found:
+            event.setdefault("channels", {})["arab"] = sorted(found)
+            event["bein_arab_exact"] = True
+
+
 def fetch_events(target: date, tz: ZoneInfo) -> list[dict]:
     events = []
     selected = selected_competitions()
@@ -258,6 +337,7 @@ def fetch_events(target: date, tz: ZoneInfo) -> list[dict]:
         thesportsdb_keys += [k for k in football_keys if k not in covered]
     events.extend(fetch_thesportsdb(target, tz, thesportsdb_keys))
 
+    bein_exact_arab_channels(events, target, tz)
     channels_map = load_channels()
     for event in events:
         event["league"] = COMPETITIONS[event["key"]][0]
@@ -310,8 +390,15 @@ def format_message(events: list[dict], target: date, tz_name: str) -> str:
 
 
 def daily_message(tz: ZoneInfo, tz_name: str, days_ahead: int = 0) -> str:
-    target = datetime.now(tz).date() + timedelta(days=days_ahead)
-    return format_message(fetch_events(target, tz), target, tz_name)
+    now = datetime.now(tz)
+    target = now.date() + timedelta(days=days_ahead)
+    events = fetch_events(target, tz)
+    if days_ahead == 0:
+        # The daily message goes out late morning; drop matches that
+        # already finished (e.g. a 00:00 kickoff) but keep live ones.
+        events = [e for e in events
+                  if e["start"] + timedelta(hours=2) >= now]
+    return format_message(events, target, tz_name)
 
 
 # --- Telegram ---
