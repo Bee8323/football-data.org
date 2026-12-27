@@ -97,6 +97,53 @@ def upcoming_live_events(now):
     return sorted(grouped.values(), key=lambda e: e["start"])
 
 
+def _norm(name):
+    return " ".join(name.lower().replace(".", " ").replace("-", " ").split())
+
+
+def kickoff_lookup(now):
+    """ساعات ضربات البداية من TVEvents للمقارنة مع بداية بث beIN."""
+    lookup = []
+    base_day = now.astimezone(TZ).date()
+    for offset in (-1, 0, 1):
+        day = base_day + timedelta(days=offset)
+        url = ("https://tvevents.org/api/v1/matches?sport=soccer"
+               f"&date={day.isoformat()}&limit=1000")
+        try:
+            data = http_get_json(url)
+        except Exception:
+            continue
+        for match in data.get("matches", []) or []:
+            try:
+                kickoff = datetime.fromisoformat(
+                    match["kickoff_utc"].replace("Z", "+00:00"))
+            except (KeyError, ValueError):
+                continue
+            lookup.append((_norm(match.get("home_team", "")),
+                           _norm(match.get("away_team", "")), kickoff))
+    return lookup
+
+
+def find_kickoff(title, lookup):
+    """طابِق عنوان حدث beIN مع مباراة معروفة وارجع ساعة بدايتها."""
+    head = title.split(" - ")[0]
+    for sep in (" vs ", " @ ", " v "):
+        if sep in head:
+            home, away = (_norm(p) for p in head.split(sep, 1))
+            break
+    else:
+        return None
+    # شيل لاحقات متل (KSA) و FC من أسماء beIN للمقارنة.
+    clean = lambda n: " ".join(
+        w for w in n.split() if w not in ("fc", "club") and not w.startswith("("))
+    home, away = clean(home), clean(away)
+    for h, a, kickoff in lookup:
+        if (home in clean(h) or clean(h) in home) and \
+                (away in clean(a) or clean(a) in away):
+            return kickoff
+    return None
+
+
 def load_sent():
     try:
         return set(json.loads(STATE_FILE.read_text()))
@@ -117,7 +164,19 @@ def format_alert(event):
     ]
     if event["category"]:
         lines.append(f"📌 {event['category']}")
-    lines.append(f"🕐 {start_local.strftime('%H:%M')} بتوقيت الإمارات")
+    kickoff = event.get("kickoff")
+    if kickoff:
+        kick_local = kickoff.astimezone(TZ)
+        studio_min = int((kickoff - event["start"]).total_seconds() // 60)
+        if studio_min >= 10:
+            lines.append(
+                f"🎙 الاستوديو بيبلش {start_local.strftime('%H:%M')} "
+                f"والمباراة {kick_local.strftime('%H:%M')} بتوقيت الإمارات")
+        else:
+            lines.append(
+                f"🕐 المباراة {kick_local.strftime('%H:%M')} بتوقيت الإمارات")
+    else:
+        lines.append(f"🕐 {start_local.strftime('%H:%M')} بتوقيت الإمارات")
     lines.append(f"📺 {'، '.join(sorted(event['channels']))}")
     return "\n".join(lines)
 
@@ -140,6 +199,10 @@ def main():
     now = (datetime.fromisoformat(fake_now.replace("Z", "+00:00"))
            if fake_now else datetime.now(timezone.utc))
     events = upcoming_live_events(now)
+    if events:
+        lookup = kickoff_lookup(now)
+        for event in events:
+            event["kickoff"] = find_kickoff(event["title"], lookup)
     sent = load_sent()
     new = [e for e in events if not any(i in sent for i in e["ids"])]
     print(f"{len(events)} live event(s) in window, {len(new)} new alert(s).")
