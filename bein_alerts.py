@@ -123,7 +123,8 @@ def format_alert(event):
 
 
 def send_telegram(text):
-    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    # بوت منفصل للتنبيهات، حتى يقدر يوقف أي بوت لحاله.
+    token = os.environ.get("BEIN_TELEGRAM_BOT_TOKEN") or os.environ["TELEGRAM_BOT_TOKEN"]
     chat_id = os.environ["TELEGRAM_CHAT_ID"]
     req = urllib.request.Request(
         f"https://api.telegram.org/bot{token}/sendMessage",
