@@ -1,0 +1,437 @@
+#!/usr/bin/env python3
+"""
+Telegram bot: daily sports events with start times (UAE time by default)
+and Arab / French broadcast channels.
+
+Free data sources, combined:
+  - football-data.org (free token): Premier League, La Liga, Champions
+    League in full. Optional but recommended.
+  - TheSportsDB free key, queried per competition: Saudi Pro League, AFC
+    Champions League Elite, WWE, UFC, Boxing, and rugby (Top 14, Six
+    Nations, European Champions Cup, English Premiership). The free key
+    returns at most 3 events per competition per day, so busy days may be
+    incomplete. Without a football-data.org token it is also used for the
+    Premier League, La Liga, and Champions League (same 3-event cap).
+
+Channels come from channels.json (competition -> {"arab": [...],
+"french": [...]}), set once for your region. The bot never guesses.
+
+Environment variables:
+    TELEGRAM_BOT_TOKEN   Token from @BotFather (required to run the bot)
+    FOOTBALL_DATA_TOKEN  Free token from football-data.org (optional)
+    THESPORTSDB_API_KEY  TheSportsDB key (default: free key 123)
+    TIMEZONE             IANA timezone (default Asia/Dubai)
+    SEND_TIME            Daily send time HH:MM in TIMEZONE (default 09:00)
+    TELEGRAM_CHAT_ID     Optional fixed chat to always send the daily list to
+
+Usage:
+    python3 bot.py              # run the bot (long polling + daily send)
+    python3 bot.py --dry-run    # print today's message and exit (no Telegram)
+    python3 bot.py --dry-run --tomorrow
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import urllib.parse
+import urllib.request
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+BASE_DIR = Path(__file__).resolve().parent
+SUBSCRIBERS_FILE = BASE_DIR / "subscribers.json"
+CHANNELS_FILE = BASE_DIR / "channels.json"
+USER_AGENT = "telegram-matches-bot/2.0 (personal use)"
+
+# key -> (Arabic name, football-data.org code or None, TheSportsDB league id)
+COMPETITIONS = {
+    "PL": ("الدوري الإنجليزي", "PL", 4328),
+    "PD": ("الدوري الإسباني", "PD", 4335),
+    "CL": ("دوري أبطال أوروبا", "CL", 4480),
+    "SAUDI": ("الدوري السعودي", None, 4668),
+    "AFC": ("دوري أبطال آسيا للنخبة", None, 4719),
+    "WWE": ("WWE", None, 4444),
+    "UFC": ("UFC", None, 4443),
+    "BOXING": ("بوكسينغ", None, 4445),
+    "TOP14": ("ركبي - الدوري الفرنسي Top 14", None, 4430),
+    "SIXNATIONS": ("ركبي - بطولة الأمم الستة", None, 4714),
+    "EUROPEAN_RUGBY": ("ركبي - كأس أبطال أوروبا", None, 4550),
+    "PREM_RUGBY": ("ركبي - الدوري الإنجليزي", None, 4414),
+}
+
+
+def selected_competitions() -> list[str]:
+    """Competition keys from the COMPETITIONS env var, or all of them."""
+    raw = os.environ.get("COMPETITIONS", "").strip()
+    if not raw:
+        return list(COMPETITIONS)
+    keys = [k.strip().upper() for k in raw.split(",") if k.strip()]
+    return [k for k in keys if k in COMPETITIONS] or list(COMPETITIONS)
+
+
+def http_get_json(url: str, headers: dict | None = None, timeout: int = 20) -> dict:
+    request = urllib.request.Request(
+        url, headers={"User-Agent": USER_AGENT, **(headers or {})})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def load_channels() -> dict:
+    try:
+        data = json.loads(CHANNELS_FILE.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+    channels = {}
+    for key, value in data.items():
+        if key.startswith("_"):
+            continue
+        if isinstance(value, dict):
+            channels[key.upper()] = {
+                "arab": [str(c) for c in value.get("arab", [])],
+                "french": [str(c) for c in value.get("french", [])],
+            }
+        elif isinstance(value, list):  # old flat format
+            channels[key.upper()] = {"arab": [str(c) for c in value], "french": []}
+    return channels
+
+
+def fetch_football_data(target: date, tz: ZoneInfo) -> list[dict]:
+    """Premier League / La Liga / Champions League from football-data.org."""
+    token = os.environ.get("FOOTBALL_DATA_TOKEN", "").strip()
+    if not token:
+        return []
+    params = urllib.parse.urlencode({
+        "dateFrom": (target - timedelta(days=1)).isoformat(),
+        "dateTo": (target + timedelta(days=2)).isoformat(),
+    })
+    data = http_get_json(f"https://api.football-data.org/v4/matches?{params}",
+                         headers={"X-Auth-Token": token})
+    selected = selected_competitions()
+    code_to_key = {code: key for key, (_, code, _) in COMPETITIONS.items()
+                   if code and key in selected}
+    events = []
+    for match in data.get("matches", []) or []:
+        code = (match.get("competition") or {}).get("code", "")
+        if code not in code_to_key:
+            continue
+        try:
+            start = datetime.fromisoformat(
+                match["utcDate"].replace("Z", "+00:00")).astimezone(tz)
+        except (KeyError, ValueError):
+            continue
+        if start.date() != target:
+            continue
+        home = (match.get("homeTeam") or {}).get("name", "?")
+        away = (match.get("awayTeam") or {}).get("name", "?")
+        events.append({"key": code_to_key[code], "title": f"{home} × {away}",
+                       "start": start})
+    return events
+
+
+def fetch_thesportsdb(target: date, tz: ZoneInfo, keys: list[str]) -> list[dict]:
+    """Events per competition from TheSportsDB (free key: max 3 per day)."""
+    api_key = os.environ.get("THESPORTSDB_API_KEY", "123").strip() or "123"
+    events = []
+    for key in keys:
+        league_id = COMPETITIONS[key][2]
+        # TheSportsDB dates/times are UTC; check neighbouring days, filter locally.
+        for offset in (-1, 0, 1):
+            day = target + timedelta(days=offset)
+            url = (f"https://www.thesportsdb.com/api/v1/json/{api_key}/"
+                   f"eventsday.php?d={day.isoformat()}&l={league_id}")
+            try:
+                data = http_get_json(url)
+            except Exception as exc:
+                print(f"Warning: TheSportsDB {key} {day} failed: {exc}",
+                      file=sys.stderr)
+                continue
+            for event in data.get("events", []) or []:
+                stamp = event.get("strTimestamp") or ""
+                try:
+                    start = datetime.fromisoformat(stamp).replace(
+                        tzinfo=timezone.utc).astimezone(tz)
+                except ValueError:
+                    continue
+                if start.date() != target:
+                    continue
+                title = (event.get("strEvent") or "").replace(" vs ", " × ")
+                events.append({"key": key, "title": title, "start": start,
+                               "id": event.get("idEvent")})
+    # Deduplicate the same event seen on neighbouring-day queries.
+    unique = {}
+    for event in events:
+        unique[event.get("id") or (event["key"], event["title"], event["start"])] = event
+    return list(unique.values())
+
+
+TVEVENTS_LEAGUES = {
+    "English Premier League": "PL",
+    "Spanish La Liga": "PD",
+    "UEFA Champions League": "CL",
+    "AFC Champions League": "AFC",
+    "AFC Champions League Elite": "AFC",
+}
+
+
+def exact_channels(tv_channels: list[str]) -> dict:
+    """Exact Arab (MENA) and French channels for one match, from TVEvents."""
+    arab, french = [], []
+    for channel in tv_channels or []:
+        if channel.endswith("(Ara)"):
+            name = channel.replace(" (Ara)", "").strip()
+            # Only the numbered Arabic beIN channel, e.g. "beIN Sport 1".
+            # No TOD, no beIN Connect, no English-language channel.
+            if name.startswith("beIN Sports MENA ") and \
+                    name.rsplit(" ", 1)[-1].isdigit():
+                name = "beIN Sport " + name.rsplit(" ", 1)[-1]
+                if name not in arab:
+                    arab.append(name)
+        elif channel.endswith("(Fra)"):
+            name = channel.replace(" (Fra)", "").strip()
+            if name not in french:
+                french.append(name)
+    french.sort(key=lambda c: (0 if "Live" in c else 1, c))
+    return {"arab": arab, "french": french}
+
+
+def fetch_tvevents(target: date, tz: ZoneInfo, selected: list[str]) -> list[dict]:
+    """Fixtures with exact per-match Arab/French channels (free TVEvents API)."""
+    events = []
+    seen = set()
+    for offset in (-1, 0, 1):
+        day = target + timedelta(days=offset)
+        url = ("https://tvevents.org/api/v1/matches?sport=soccer"
+               f"&date={day.isoformat()}&limit=1000")
+        try:
+            data = http_get_json(url)
+        except Exception as exc:
+            print(f"Warning: TVEvents {day} failed: {exc}", file=sys.stderr)
+            continue
+        for match in data.get("matches", []) or []:
+            key = TVEVENTS_LEAGUES.get(match.get("league") or "")
+            if not key or key not in selected or match.get("id") in seen:
+                continue
+            try:
+                start = datetime.fromisoformat(
+                    match["kickoff_utc"].replace("Z", "+00:00")).astimezone(tz)
+            except (KeyError, ValueError):
+                continue
+            if start.date() != target:
+                continue
+            seen.add(match.get("id"))
+            events.append({
+                "key": key,
+                "title": f"{match.get('home_team', '?')} × {match.get('away_team', '?')}",
+                "start": start,
+                "channels": exact_channels(match.get("tv_channels") or []),
+                "exact": True,
+            })
+    return events
+
+
+def fetch_events(target: date, tz: ZoneInfo) -> list[dict]:
+    events = []
+    selected = selected_competitions()
+    # Exact per-match channels first; other sources fill competitions
+    # TVEvents has nothing for that day.
+    tvevents = fetch_tvevents(target, tz, selected)
+    events.extend(tvevents)
+    tvevents_covered = {e["key"] for e in tvevents}
+    remaining = [k for k in selected if k not in tvevents_covered]
+    football_keys = [k for k in remaining if COMPETITIONS[k][1]]
+    try:
+        football_events = fetch_football_data(target, tz)
+    except Exception as exc:
+        print(f"Warning: football-data.org failed: {exc}", file=sys.stderr)
+        football_events = []
+    events.extend(football_events)
+    # Competitions football-data.org does not cover, plus fallback for the
+    # football ones when no token is configured (or the fetch failed).
+    covered = {e["key"] for e in football_events}
+    thesportsdb_keys = [k for k in remaining if k not in football_keys]
+    if not os.environ.get("FOOTBALL_DATA_TOKEN", "").strip():
+        thesportsdb_keys += football_keys
+    elif not football_events:
+        thesportsdb_keys += [k for k in football_keys if k not in covered]
+    events.extend(fetch_thesportsdb(target, tz, thesportsdb_keys))
+
+    channels_map = load_channels()
+    for event in events:
+        event["league"] = COMPETITIONS[event["key"]][0]
+        fallback = channels_map.get(event["key"], {"arab": [], "french": []})
+        channels = event.get("channels") or {"arab": [], "french": []}
+        # Exact channel when the source lists one; otherwise the configured
+        # fallback, flagged so the message can say the number is unconfirmed.
+        event["arab_exact"] = bool(channels["arab"])
+        event["french_exact"] = bool(channels["french"])
+        if not channels["arab"]:
+            channels["arab"] = fallback["arab"]
+        if event["key"] == "AFC":
+            channels["french"] = []  # no French broadcaster for AFC
+        elif not channels["french"]:
+            channels["french"] = fallback["french"]
+        event["channels"] = channels
+    order = {key: i for i, key in enumerate(COMPETITIONS)}
+    return sorted(events, key=lambda e: (order[e["key"]], e["start"]))
+
+
+def format_message(events: list[dict], target: date, tz_name: str) -> str:
+    header = f"🏟 أحداث {target.strftime('%Y-%m-%d')} (بتوقيت {tz_name})"
+    if not events:
+        return header + "\n\nما في أحداث مجدولة اليوم بالبطولات المتابَعة."
+    lines = [header, ""]
+    current = None
+    for event in events:
+        if event["league"] != current:
+            current = event["league"]
+            lines.append(f"🏆 {current}")
+        lines.append(f"🕐 {event['start'].strftime('%H:%M')} | {event['title']}")
+        arab = "، ".join(event["channels"]["arab"]) or "غير مضبوطة بعد"
+        french = "، ".join(event["channels"]["french"]) or "غير مضبوطة بعد"
+        if arab != "غير مضبوطة بعد" and not event.get("arab_exact"):
+            arab += " (رقم القناة غير مؤكد بعد)"
+        if french != "غير مضبوطة بعد" and not event.get("french_exact"):
+            french += " (رقم القناة غير مؤكد بعد)"
+        lines.append(f"📺 عربي: {arab}")
+        if event["channels"]["french"]:
+            lines.append(f"📺 فرنسي: {french}")
+    lines.append("")
+    lines.append("ملاحظة: القناة برقمها من قوائم البث اليومية لما تكون متوفرة، والمصدر المجاني ممكن ما يجيب كل أحداث اليوم، "
+                 "والقنوات حسب إعدادات channels.json.")
+    return "\n".join(lines)
+
+
+def daily_message(tz: ZoneInfo, tz_name: str, days_ahead: int = 0) -> str:
+    target = datetime.now(tz).date() + timedelta(days=days_ahead)
+    return format_message(fetch_events(target, tz), target, tz_name)
+
+
+# --- Telegram ---
+
+def telegram_api(token: str, method: str, params: dict, timeout: int = 30) -> dict:
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    data = urllib.parse.urlencode(params).encode()
+    request = urllib.request.Request(url, data=data,
+                                     headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def send_message(token: str, chat_id: int | str, text: str) -> None:
+    chunks = [text[i:i + 4000] for i in range(0, len(text), 4000)] or [text]
+    for chunk in chunks:
+        telegram_api(token, "sendMessage", {"chat_id": chat_id, "text": chunk})
+
+
+def load_subscribers() -> set[int]:
+    try:
+        return set(json.loads(SUBSCRIBERS_FILE.read_text(encoding="utf-8")))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return set()
+
+
+def save_subscribers(subscribers: set[int]) -> None:
+    SUBSCRIBERS_FILE.write_text(json.dumps(sorted(subscribers)), encoding="utf-8")
+
+
+def handle_command(token: str, chat_id: int, text: str, tz: ZoneInfo,
+                   tz_name: str, subscribers: set[int]) -> None:
+    command = text.strip().split()[0].lower() if text.strip() else ""
+    try:
+        if command in ("/start", "/subscribe"):
+            subscribers.add(chat_id)
+            save_subscribers(subscribers)
+            send_message(token, chat_id,
+                         "أهلًا! صرت مشترك، وكل يوم رح توصلك أحداث اليوم "
+                         "مع الساعة والقنوات العربية والفرنسية. "
+                         "جرّب /today لليوم و/tomorrow لبكرا.")
+        elif command == "/stop":
+            subscribers.discard(chat_id)
+            save_subscribers(subscribers)
+            send_message(token, chat_id,
+                         "تم إلغاء الاشتراك. فيك ترجع بأي وقت بـ /start.")
+        elif command == "/today":
+            send_message(token, chat_id, daily_message(tz, tz_name, 0))
+        elif command == "/tomorrow":
+            send_message(token, chat_id, daily_message(tz, tz_name, 1))
+        elif command == "/help":
+            send_message(token, chat_id,
+                         "/today أحداث اليوم\n/tomorrow أحداث بكرا\n"
+                         "/start اشتراك بالرسالة اليومية\n/stop إلغاء الاشتراك")
+    except Exception as exc:
+        print(f"Warning: command {command} failed: {exc}", file=sys.stderr)
+        try:
+            send_message(token, chat_id, "صار في مشكلة بجلب الأحداث، جرّب بعد شوي.")
+        except Exception:
+            pass
+
+
+def run_bot(token: str, tz: ZoneInfo, tz_name: str) -> None:
+    send_time = os.environ.get("SEND_TIME", "09:00")
+    fixed_chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    subscribers = load_subscribers()
+    offset = 0
+    last_sent_day: date | None = None
+    print(f"Bot running. Daily send at {send_time} {tz_name}.", flush=True)
+    while True:
+        now = datetime.now(tz)
+        if now.strftime("%H:%M") >= send_time and last_sent_day != now.date():
+            targets = set(subscribers)
+            if fixed_chat:
+                targets.add(int(fixed_chat))
+            if targets:
+                try:
+                    message = daily_message(tz, tz_name, 0)
+                    for chat_id in targets:
+                        try:
+                            send_message(token, chat_id, message)
+                        except Exception as exc:
+                            print(f"Warning: send to {chat_id} failed: {exc}",
+                                  file=sys.stderr)
+                except Exception as exc:
+                    print(f"Warning: daily fetch failed: {exc}", file=sys.stderr)
+            last_sent_day = now.date()
+        try:
+            result = telegram_api(token, "getUpdates",
+                                  {"offset": offset, "timeout": 25}, timeout=35)
+            for update in result.get("result", []):
+                offset = update["update_id"] + 1
+                message = update.get("message") or {}
+                chat_id = (message.get("chat") or {}).get("id")
+                text = message.get("text", "")
+                if chat_id and text.startswith("/"):
+                    handle_command(token, chat_id, text, tz, tz_name, subscribers)
+        except Exception as exc:
+            print(f"Warning: polling failed: {exc}", file=sys.stderr)
+            time.sleep(5)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Daily sports events Telegram bot.")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Print the message instead of sending it via Telegram.")
+    parser.add_argument("--tomorrow", action="store_true",
+                        help="With --dry-run, show tomorrow's events.")
+    args = parser.parse_args()
+
+    tz_name = os.environ.get("TIMEZONE", "Asia/Dubai")
+    tz = ZoneInfo(tz_name)
+
+    if args.dry_run:
+        print(daily_message(tz, tz_name, 1 if args.tomorrow else 0))
+        return 0
+
+    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        print("TELEGRAM_BOT_TOKEN is not set. Create a bot with @BotFather "
+              "and export its token.", file=sys.stderr)
+        return 1
+    run_bot(token, tz, tz_name)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

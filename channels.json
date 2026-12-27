@@ -1,0 +1,37 @@
+{
+  "_comment": "القنوات العربية والفرنسية لكل بطولة. هيدي قيم ابتدائية حسب حقوق البث المعروفة نهاية 2026، عدّلها حسب اشتراكاتك وتأكد منها كل موسم.",
+  "PL": {
+    "arab": [
+      "beIN Sports"
+    ],
+    "french": [
+      "Canal+",
+      "Canal+ Live 1-19"
+    ]
+  },
+  "CL": {
+    "arab": [
+      "beIN Sports"
+    ],
+    "french": [
+      "Canal+",
+      "Canal+ Live 1-19"
+    ]
+  },
+  "PD": {
+    "arab": [
+      "beIN Sports"
+    ],
+    "french": [
+      "DAZN",
+      "Disney+",
+      "Canal+ Live 1-19"
+    ]
+  },
+  "AFC": {
+    "arab": [
+      "beIN Sports"
+    ],
+    "french": []
+  }
+}

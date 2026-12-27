@@ -1,0 +1,16 @@
+[Unit]
+Description=Telegram daily football matches bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/football-bot
+EnvironmentFile=/home/ubuntu/football-bot/.env
+ExecStart=/usr/bin/python3 /home/ubuntu/football-bot/bot.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
