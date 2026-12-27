@@ -5,12 +5,15 @@
 وبيبعت تنبيه تيليغرام لكل حدث لايف بيبلش خلال نافذة التنبيه.
 القنوات العربية بس، بدون قناة الأخبار والنشرات.
 
-التشغيل على GitHub Actions كل 5 دقائق، مع ملف حالة (sent.json)
-بينحفظ بالـ cache حتى ما يتكرر نفس التنبيه.
+التشغيل على GitHub Actions مرة بالساعة بوضع --loop: الشغلة بتضل
+صاحية وبتفحص كل دقيقة وبتبعت التنبيه قبل الحدث بحوالي ربع ساعة،
+لأنو cron الـ 5 دقائق على GitHub ما بيشتغل فعليًا كل 5 دقائق.
+ملف حالة (sent.json) بينحفظ بالـ cache حتى ما يتكرر نفس التنبيه.
 """
 import json
 import os
 import sys
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -21,12 +24,10 @@ BASE = "https://www.beinsports.com/api/opta"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; bein-alerts-bot/1.0)"}
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Dubai"))
 STATE_FILE = Path(__file__).resolve().parent / "sent.json"
-# نافذة التنبيه: GitHub Actions ما بيشغّل cron الـ 5 دقائق فعليًا كل
-# 5 دقائق (الملاحظ 36-55 دقيقة بين التشغيلات)، فنافذة 10-20 دقيقة
-# بتفوّت أغلب الأحداث. النافذة الواسعة بتضمن تشغيل واحد على الأقل
-# قبل الحدث، ونص التنبيه بيقول كم دقيقة ضل فعليًا.
-WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "-5"))
-WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "65"))
+# نافذة التنبيه: قبل الحدث بـ 10 لـ 20 دقيقة (الهدف ربع ساعة).
+# وضع --loop بيفحص كل دقيقة فالنافذة الضيقة ما بتفوّت شي.
+WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "10"))
+WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "20"))
 
 
 def http_get_json(url):
@@ -205,28 +206,43 @@ def send_telegram(text):
         resp.read()
 
 
-def main():
-    dry_run = "--dry-run" in sys.argv
-    fake_now = os.environ.get("FAKE_NOW")
-    now = (datetime.fromisoformat(fake_now.replace("Z", "+00:00"))
-           if fake_now else datetime.now(timezone.utc))
+def check_once(now, dry_run, sent):
     events = upcoming_live_events(now)
     if events:
         lookup = kickoff_lookup(now)
         for event in events:
             event["kickoff"] = find_kickoff(event["title"], lookup)
-    sent = load_sent()
     new = [e for e in events if not any(i in sent for i in e["ids"])]
-    print(f"{len(events)} live event(s) in window, {len(new)} new alert(s).")
+    print(f"{now.isoformat()} {len(events)} live event(s) in window, "
+          f"{len(new)} new alert(s).", flush=True)
     for event in new:
         text = format_alert(event, now)
         if dry_run:
-            print("---\n" + text)
+            print("---\n" + text, flush=True)
         else:
             send_telegram(text)
         sent.update(event["ids"])
-    if not dry_run:
-        save_sent(sent)
+        if not dry_run:
+            save_sent(sent)
+    return sent
+
+
+def main():
+    dry_run = "--dry-run" in sys.argv
+    fake_now = os.environ.get("FAKE_NOW")
+    loop_minutes = 0
+    if "--loop" in sys.argv:
+        idx = sys.argv.index("--loop")
+        loop_minutes = int(sys.argv[idx + 1]) if idx + 1 < len(sys.argv) else 70
+    sent = load_sent()
+    deadline = time.time() + loop_minutes * 60
+    while True:
+        now = (datetime.fromisoformat(fake_now.replace("Z", "+00:00"))
+               if fake_now else datetime.now(timezone.utc))
+        sent = check_once(now, dry_run, sent)
+        if fake_now or time.time() + 60 > deadline:
+            break
+        time.sleep(60)
 
 
 if __name__ == "__main__":
