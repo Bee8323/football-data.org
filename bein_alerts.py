@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""تنبيهات أحداث beIN SPORTS اللايف قبل ربع ساعة تقريبًا.
+
+يقرأ جدول بث beIN MENA من الـ API اللي بيغذّي صفحة tv-guide،
+وبيبعت تنبيه تيليغرام لكل حدث لايف بيبلش خلال نافذة التنبيه.
+القنوات العربية بس، بدون قناة الأخبار والنشرات.
+
+التشغيل على GitHub Actions كل 5 دقائق، مع ملف حالة (sent.json)
+بينحفظ بالـ cache حتى ما يتكرر نفس التنبيه.
+"""
+import json
+import os
+import sys
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+BASE = "https://www.beinsports.com/api/opta"
+HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; bein-alerts-bot/1.0)"}
+TZ = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Dubai"))
+STATE_FILE = Path(__file__).resolve().parent / "sent.json"
+# نافذة التنبيه: أحداث بتبلش بعد 10 لـ 20 دقيقة (الهدف ربع ساعة).
+WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "10"))
+WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "20"))
+
+
+def http_get_json(url):
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def arabic_channels():
+    """قنوات MENA العربية بس: بدون EN وFR وقناة الأخبار."""
+    data = http_get_json(f"{BASE}/tv-channel?region=en-mena")
+    channels = []
+    for ch in data.get("rows", []):
+        name = ch.get("name", "")
+        if " EN " in name or name.endswith(" EN") or " FR " in name \
+                or name.endswith(" FR") or "NEWS" in name:
+            continue
+        channels.append(ch)
+    return channels
+
+
+def channel_events(channel, start_after, start_before):
+    fmt = lambda d: d.strftime("%Y-%m-%dT%H:%M:%S.000")
+    url = (f"{BASE}/tv-event?&startBefore={fmt(start_before)}Z"
+           f"&endAfter={fmt(start_after)}Z&channelIds={channel['id']}")
+    try:
+        rows = http_get_json(url).get("rows", [])
+    except Exception as exc:
+        print(f"Warning: {channel['name']} failed: {exc}", file=sys.stderr)
+        return []
+    events = []
+    for row in rows:
+        if not row.get("live"):
+            continue
+        try:
+            start = datetime.fromisoformat(
+                row["startDate"].replace("Z", "+00:00"))
+        except (KeyError, ValueError):
+            continue
+        events.append({
+            "id": row.get("id") or f"{channel['name']}|{row.get('title')}|{row.get('startDate')}",
+            "title": row.get("title", "?"),
+            "category": row.get("categoryArabic") or row.get("category", ""),
+            "channel": channel["name"],
+            "start": start,
+        })
+    return events
+
+
+def upcoming_live_events(now):
+    channels = arabic_channels()
+    start_after = now - timedelta(minutes=5)
+    start_before = now + timedelta(minutes=WINDOW_MAX + 5)
+    events = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for result in pool.map(
+                lambda c: channel_events(c, start_after, start_before),
+                channels):
+            events.extend(result)
+    lo = now + timedelta(minutes=WINDOW_MIN)
+    hi = now + timedelta(minutes=WINDOW_MAX)
+    due = [e for e in events if lo <= e["start"] <= hi]
+    # نفس الحدث على أكتر من قناة = تنبيه واحد بيجمع القنوات.
+    grouped = {}
+    for e in due:
+        key = (e["title"], e["start"])
+        grouped.setdefault(key, {**e, "channels": []})
+        if e["channel"] not in grouped[key]["channels"]:
+            grouped[key]["channels"].append(e["channel"])
+        grouped[key].setdefault("ids", []).append(e["id"])
+    return sorted(grouped.values(), key=lambda e: e["start"])
+
+
+def load_sent():
+    try:
+        return set(json.loads(STATE_FILE.read_text()))
+    except Exception:
+        return set()
+
+
+def save_sent(sent):
+    STATE_FILE.write_text(json.dumps(sorted(sent)[-500:]))
+
+
+def format_alert(event):
+    start_local = event["start"].astimezone(TZ)
+    lines = [
+        "🔴 حدث لايف بعد ربع ساعة تقريبًا",
+        "",
+        f"🏆 {event['title']}",
+    ]
+    if event["category"]:
+        lines.append(f"📌 {event['category']}")
+    lines.append(f"🕐 {start_local.strftime('%H:%M')} بتوقيت الإمارات")
+    lines.append(f"📺 {'، '.join(sorted(event['channels']))}")
+    return "\n".join(lines)
+
+
+def send_telegram(text):
+    token = os.environ["TELEGRAM_BOT_TOKEN"]
+    chat_id = os.environ["TELEGRAM_CHAT_ID"]
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/sendMessage",
+        data=json.dumps({"chat_id": chat_id, "text": text}).encode(),
+        headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        resp.read()
+
+
+def main():
+    dry_run = "--dry-run" in sys.argv
+    fake_now = os.environ.get("FAKE_NOW")
+    now = (datetime.fromisoformat(fake_now.replace("Z", "+00:00"))
+           if fake_now else datetime.now(timezone.utc))
+    events = upcoming_live_events(now)
+    sent = load_sent()
+    new = [e for e in events if not any(i in sent for i in e["ids"])]
+    print(f"{len(events)} live event(s) in window, {len(new)} new alert(s).")
+    for event in new:
+        text = format_alert(event)
+        if dry_run:
+            print("---\n" + text)
+        else:
+            send_telegram(text)
+        sent.update(event["ids"])
+    if not dry_run:
+        save_sent(sent)
+
+
+if __name__ == "__main__":
+    main()
