@@ -1,0 +1,37 @@
+name: beIN live alerts
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Restore sent-alerts state
+        uses: actions/cache/restore@v4
+        with:
+          path: sent.json
+          key: bein-sent-${{ github.run_id }}
+          restore-keys: |
+            bein-sent-
+      - name: Check beIN live events and send alerts
+        env:
+          BEIN_TELEGRAM_BOT_TOKEN: ${{ secrets.BEIN_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TIMEZONE: Asia/Dubai
+        run: python3 bein_alerts.py
+      - name: Save sent-alerts state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: sent.json
+          key: bein-sent-${{ github.run_id }}
