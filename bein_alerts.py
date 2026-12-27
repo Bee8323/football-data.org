@@ -24,10 +24,10 @@ BASE = "https://www.beinsports.com/api/opta"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; bein-alerts-bot/1.0)"}
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Dubai"))
 STATE_FILE = Path(__file__).resolve().parent / "sent.json"
-# نافذة التنبيه: قبل الحدث بـ 10 لـ 20 دقيقة (الهدف ربع ساعة).
+# نافذة التنبيه: قبل الحدث بـ 12 لـ 17 دقيقة (الهدف ربع ساعة).
 # وضع --loop بيفحص كل دقيقة فالنافذة الضيقة ما بتفوّت شي.
-WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "10"))
-WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "20"))
+WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "12"))
+WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "17"))
 
 
 def http_get_json(url):
