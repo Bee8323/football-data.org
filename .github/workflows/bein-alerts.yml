@@ -2,15 +2,20 @@ name: beIN live alerts
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: bein-alerts
+  cancel-in-progress: false
+
 jobs:
   alert:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -28,7 +33,7 @@ jobs:
           BEIN_TELEGRAM_BOT_TOKEN: ${{ secrets.BEIN_TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TIMEZONE: Asia/Dubai
-        run: python3 bein_alerts.py
+        run: python3 bein_alerts.py --loop 70
       - name: Save sent-alerts state
         if: always()
         uses: actions/cache/save@v4
