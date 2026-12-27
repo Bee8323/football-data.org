@@ -287,7 +287,12 @@ def format_message(events: list[dict], target: date, tz_name: str) -> str:
     for event in events:
         if event["league"] != current:
             current = event["league"]
+            if lines[-1] != "":
+                lines.append("")
             lines.append(f"🏆 {current}")
+            lines.append("")
+        elif lines[-1] != "":
+            lines.append("")
         lines.append(f"🕐 {event['start'].strftime('%H:%M')} | {event['title']}")
         arab = "، ".join(event["channels"]["arab"]) or "غير مضبوطة بعد"
         french = "، ".join(event["channels"]["french"]) or "غير مضبوطة بعد"
