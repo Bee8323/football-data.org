@@ -93,7 +93,9 @@ def upcoming_live_events(now):
     # نفس الحدث على أكتر من قناة = تنبيه واحد بيجمع القنوات.
     grouped = {}
     for e in due:
-        key = (e["title"], e["start"])
+        # نفس المباراة ممكن عنوانها يختلف شوي بين القنوات
+        # (متل إضافة Week 17)، فمنجمع على أسماء الفريقين بس.
+        key = (e["title"].split(" - ")[0].lower(), e["start"])
         grouped.setdefault(key, {**e, "channels": []})
         if e["channel"] not in grouped[key]["channels"]:
             grouped[key]["channels"].append(e["channel"])
