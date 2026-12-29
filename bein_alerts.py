@@ -272,13 +272,17 @@ def format_alert(event, now=None):
 def send_telegram(text):
     # بوت منفصل للتنبيهات، حتى يقدر يوقف أي بوت لحاله.
     token = os.environ.get("BEIN_TELEGRAM_BOT_TOKEN") or os.environ["TELEGRAM_BOT_TOKEN"]
-    chat_id = os.environ["TELEGRAM_CHAT_ID"]
-    req = urllib.request.Request(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        data=json.dumps({"chat_id": chat_id, "text": text}).encode(),
-        headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        resp.read()
+    # TELEGRAM_CHAT_ID may hold several ids separated by commas,
+    # e.g. his own chat plus a group.
+    chat_ids = [c.strip() for c in os.environ["TELEGRAM_CHAT_ID"].split(",")
+                if c.strip()]
+    for chat_id in chat_ids:
+        req = urllib.request.Request(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data=json.dumps({"chat_id": chat_id, "text": text}).encode(),
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            resp.read()
 
 
 def check_once(now, dry_run, sent):

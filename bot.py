@@ -588,7 +588,11 @@ def main() -> int:
         if not chat_id:
             print("TELEGRAM_CHAT_ID is not set.", file=sys.stderr)
             return 1
-        send_message(token, chat_id, daily_message(tz, tz_name, 0))
+        message = daily_message(tz, tz_name, 0)
+        # TELEGRAM_CHAT_ID may hold several ids separated by commas,
+        # e.g. his own chat plus a group.
+        for target in [c.strip() for c in chat_id.split(",") if c.strip()]:
+            send_message(token, target, message)
         print("Daily message sent.")
         return 0
     run_bot(token, tz, tz_name)
