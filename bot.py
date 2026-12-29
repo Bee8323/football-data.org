@@ -380,9 +380,14 @@ def format_message(events: list[dict], target: date, tz_name: str) -> str:
             arab += " (رقم القناة غير مؤكد بعد)"
         if french != "غير مضبوطة بعد" and not event.get("french_exact"):
             french += " (رقم القناة غير مؤكد بعد)"
-        lines.append(f"📺 عربي: {arab}")
-        if event["channels"]["french"]:
-            lines.append(f"📺 فرنسي: {french}")
+        if os.environ.get("PLATFORMS_ONLY") == "1":
+            platforms = "، ".join(
+                event["channels"]["arab"] + event["channels"]["french"])
+            lines.append(f"📺 المنصات والقنوات الناقلة: {platforms or 'غير مضبوطة بعد'}")
+        else:
+            lines.append(f"📺 عربي: {arab}")
+            if event["channels"]["french"]:
+                lines.append(f"📺 فرنسي: {french}")
     lines.append("")
     lines.append("ملاحظة: القناة برقمها من قوائم البث اليومية لما تكون متوفرة، والمصدر المجاني ممكن ما يجيب كل أحداث اليوم، "
                  "والقنوات حسب إعدادات channels.json.")
