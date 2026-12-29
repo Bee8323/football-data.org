@@ -173,15 +173,15 @@ def fetch_thesportsdb(target: date, tz: ZoneInfo, keys: list[str]) -> list[dict]
                 if key in ("UFC", "WWE", "BOXING") and (
                         event.get("strTime") or "") in ("00:00:00", "00:00", ""):
                     # TheSportsDB sometimes gives these cards a date with
-                    # no time. UFC/WWE main shows start 20:00 US Eastern;
-                    # boxing main events run later, around 22:00 Eastern.
-                    # Both land after midnight in the UAE.
+                    # no time. Their main cards start 20:00 US Eastern,
+                    # which lands after midnight in the UAE. Boxing main
+                    # bouts run later in the card, hence approximate.
                     try:
                         event_date = date.fromisoformat(
                             event.get("dateEvent") or "")
                     except ValueError:
                         continue
-                    hour = 22 if key == "BOXING" else 20
+                    hour = 20
                     approx = key == "BOXING"
                     start = datetime(
                         event_date.year, event_date.month, event_date.day,
@@ -198,6 +198,10 @@ def fetch_thesportsdb(target: date, tz: ZoneInfo, keys: list[str]) -> list[dict]
                         head = parts[0].rsplit(" ", 1)
                         if len(head) == 2:
                             title = f"{head[0]}: {head[1]} × {parts[1]}"
+                if key in ("UFC", "WWE", "BOXING") and " × " not in title:
+                    # Weekly WWE shows and some boxing cards are listed
+                    # without the main bout; say so instead of guessing.
+                    title += " — النزال الرئيسي غير معلن بالمصدر بعد"
                 if approx:
                     title += " (الساعة تقريبية)"
                 events.append({"key": key, "title": title, "start": start,
