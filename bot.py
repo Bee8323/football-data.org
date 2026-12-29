@@ -519,7 +519,8 @@ def main() -> int:
         print(daily_message(tz, tz_name, 1 if args.tomorrow else 0))
         return 0
 
-    token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    token = (os.environ.get("BOT2_TELEGRAM_BOT_TOKEN", "").strip()
+             or os.environ.get("TELEGRAM_BOT_TOKEN", "").strip())
     if not token:
         print("TELEGRAM_BOT_TOKEN is not set. Create a bot with @BotFather "
               "and export its token.", file=sys.stderr)

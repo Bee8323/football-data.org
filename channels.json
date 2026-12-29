@@ -33,5 +33,53 @@
       "beIN Sports"
     ],
     "french": []
+  },
+  "SAUDI": {
+    "arab": [
+      "Thmanyah (ثمانية)"
+    ],
+    "french": []
+  },
+  "WWE": {
+    "arab": [
+      "Netflix"
+    ],
+    "french": [
+      "Netflix"
+    ]
+  },
+  "UFC": {
+    "arab": [],
+    "french": [
+      "RMC Sport"
+    ]
+  },
+  "BOXING": {
+    "arab": [],
+    "french": []
+  },
+  "TOP14": {
+    "arab": [],
+    "french": [
+      "Canal+",
+      "Canal+ Live 1-19"
+    ]
+  },
+  "SIXNATIONS": {
+    "arab": [],
+    "french": [
+      "France TV"
+    ]
+  },
+  "EUROPEAN_RUGBY": {
+    "arab": [],
+    "french": [
+      "beIN Sports France",
+      "France TV"
+    ]
+  },
+  "PREM_RUGBY": {
+    "arab": [],
+    "french": []
   }
 }
