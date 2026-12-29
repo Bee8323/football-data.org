@@ -99,6 +99,19 @@ def load_channels() -> dict:
     return channels
 
 
+def in_viewing_day(start: datetime, target: date) -> bool:
+    """A viewing day runs 06:00 to 06:00 next morning (UAE time).
+
+    Late European kickoffs fall after midnight in the UAE (e.g. 00:15).
+    With a calendar-day boundary they would miss the previous evening's
+    daily message and already be finished by the next one, so they
+    belong to the evening before.
+    """
+    day_start = datetime(target.year, target.month, target.day,
+                         6, 0, tzinfo=start.tzinfo)
+    return day_start <= start < day_start + timedelta(days=1)
+
+
 def fetch_football_data(target: date, tz: ZoneInfo) -> list[dict]:
     """Premier League / La Liga / Champions League from football-data.org."""
     token = os.environ.get("FOOTBALL_DATA_TOKEN", "").strip()
@@ -123,7 +136,7 @@ def fetch_football_data(target: date, tz: ZoneInfo) -> list[dict]:
                 match["utcDate"].replace("Z", "+00:00")).astimezone(tz)
         except (KeyError, ValueError):
             continue
-        if start.date() != target:
+        if not in_viewing_day(start, target):
             continue
         home = (match.get("homeTeam") or {}).get("name", "?")
         away = (match.get("awayTeam") or {}).get("name", "?")
@@ -156,7 +169,7 @@ def fetch_thesportsdb(target: date, tz: ZoneInfo, keys: list[str]) -> list[dict]
                         tzinfo=timezone.utc).astimezone(tz)
                 except ValueError:
                     continue
-                if start.date() != target:
+                if not in_viewing_day(start, target):
                     continue
                 title = (event.get("strEvent") or "").replace(" vs ", " × ")
                 events.append({"key": key, "title": title, "start": start,
@@ -220,7 +233,7 @@ def fetch_tvevents(target: date, tz: ZoneInfo, selected: list[str]) -> list[dict
                     match["kickoff_utc"].replace("Z", "+00:00")).astimezone(tz)
             except (KeyError, ValueError):
                 continue
-            if start.date() != target:
+            if not in_viewing_day(start, target):
                 continue
             seen.add(match.get("id"))
             events.append({
@@ -373,7 +386,10 @@ def format_message(events: list[dict], target: date, tz_name: str) -> str:
             lines.append("")
         elif lines[-1] != "":
             lines.append("")
-        lines.append(f"🕐 {event['start'].strftime('%H:%M')} | {event['title']}")
+        when = event["start"].strftime("%H:%M")
+        if event["start"].date() != target:
+            when = event["start"].strftime("%d/%m %H:%M") + " (بعد نص الليل)"
+        lines.append(f"🕐 {when} | {event['title']}")
         arab = "، ".join(event["channels"]["arab"]) or "غير مضبوطة بعد"
         french = "، ".join(event["channels"]["french"]) or "غير مضبوطة بعد"
         if arab != "غير مضبوطة بعد" and not event.get("arab_exact"):
