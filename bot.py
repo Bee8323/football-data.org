@@ -196,7 +196,12 @@ def fetch_thesportsdb(target: date, tz: ZoneInfo, keys: list[str]) -> list[dict]
                     parts = title.split(" × ", 1)
                     if len(parts) == 2 and ":" not in parts[0]:
                         head = parts[0].rsplit(" ", 1)
-                        if len(head) == 2:
+                        # Only when the title starts with an event name
+                        # (UFC 336 Van, Prime Video Boxing 17 Nasukawa),
+                        # not when it is just the two fighters.
+                        if len(head) == 2 and any(
+                                word in head[0] for word in (
+                                    "UFC", "WWE", "Boxing", "Fight Night")):
                             title = f"{head[0]}: {head[1]} × {parts[1]}"
                 if key in ("UFC", "WWE", "BOXING") and " × " not in title:
                     # Weekly WWE shows and some boxing cards are listed
