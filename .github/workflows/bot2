@@ -1,0 +1,25 @@
+name: Bot 2 daily message
+
+on:
+  schedule:
+    - cron: "0 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Send bot 2 daily message
+        env:
+          BOT2_TELEGRAM_BOT_TOKEN: ${{ secrets.BOT2_TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          COMPETITIONS: SAUDI,WWE,UFC,BOXING
+          TIMEZONE: Asia/Dubai
+        run: python3 bot.py --send-daily
