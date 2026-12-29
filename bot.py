@@ -169,9 +169,31 @@ def fetch_thesportsdb(target: date, tz: ZoneInfo, keys: list[str]) -> list[dict]
                         tzinfo=timezone.utc).astimezone(tz)
                 except ValueError:
                     continue
+                if key == "UFC" and (event.get("strTime") or "") in (
+                        "00:00:00", "00:00", ""):
+                    # TheSportsDB gives UFC cards a date with no time.
+                    # Main cards start 20:00 US Eastern on that date,
+                    # which is after midnight in the UAE.
+                    try:
+                        event_date = date.fromisoformat(
+                            event.get("dateEvent") or "")
+                    except ValueError:
+                        continue
+                    start = datetime(
+                        event_date.year, event_date.month, event_date.day,
+                        20, 0, tzinfo=ZoneInfo("America/New_York")
+                    ).astimezone(tz)
                 if not in_viewing_day(start, target):
                     continue
                 title = (event.get("strEvent") or "").replace(" vs ", " × ")
+                if key == "UFC":
+                    # Keep the full event name, e.g.
+                    # "UFC Fight Night 296: Rodríguez × Garcia".
+                    parts = title.split(" × ", 1)
+                    if len(parts) == 2 and ":" not in parts[0]:
+                        head = parts[0].rsplit(" ", 1)
+                        if len(head) == 2:
+                            title = f"{head[0]}: {head[1]} × {parts[1]}"
                 events.append({"key": key, "title": title, "start": start,
                                "id": event.get("idEvent")})
     # Deduplicate the same event seen on neighbouring-day queries.
