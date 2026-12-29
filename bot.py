@@ -169,24 +169,28 @@ def fetch_thesportsdb(target: date, tz: ZoneInfo, keys: list[str]) -> list[dict]
                         tzinfo=timezone.utc).astimezone(tz)
                 except ValueError:
                     continue
-                if key == "UFC" and (event.get("strTime") or "") in (
-                        "00:00:00", "00:00", ""):
-                    # TheSportsDB gives UFC cards a date with no time.
-                    # Main cards start 20:00 US Eastern on that date,
-                    # which is after midnight in the UAE.
+                approx = False
+                if key in ("UFC", "WWE", "BOXING") and (
+                        event.get("strTime") or "") in ("00:00:00", "00:00", ""):
+                    # TheSportsDB sometimes gives these cards a date with
+                    # no time. UFC/WWE main shows start 20:00 US Eastern;
+                    # boxing main events run later, around 22:00 Eastern.
+                    # Both land after midnight in the UAE.
                     try:
                         event_date = date.fromisoformat(
                             event.get("dateEvent") or "")
                     except ValueError:
                         continue
+                    hour = 22 if key == "BOXING" else 20
+                    approx = key == "BOXING"
                     start = datetime(
                         event_date.year, event_date.month, event_date.day,
-                        20, 0, tzinfo=ZoneInfo("America/New_York")
+                        hour, 0, tzinfo=ZoneInfo("America/New_York")
                     ).astimezone(tz)
                 if not in_viewing_day(start, target):
                     continue
                 title = (event.get("strEvent") or "").replace(" vs ", " × ")
-                if key == "UFC":
+                if key in ("UFC", "WWE", "BOXING"):
                     # Keep the full event name, e.g.
                     # "UFC Fight Night 296: Rodríguez × Garcia".
                     parts = title.split(" × ", 1)
@@ -194,6 +198,8 @@ def fetch_thesportsdb(target: date, tz: ZoneInfo, keys: list[str]) -> list[dict]
                         head = parts[0].rsplit(" ", 1)
                         if len(head) == 2:
                             title = f"{head[0]}: {head[1]} × {parts[1]}"
+                if approx:
+                    title += " (الساعة تقريبية)"
                 events.append({"key": key, "title": title, "start": start,
                                "id": event.get("idEvent")})
     # Deduplicate the same event seen on neighbouring-day queries.
