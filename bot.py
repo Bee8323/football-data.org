@@ -447,6 +447,41 @@ def format_message(events: list[dict], target: date, tz_name: str) -> str:
     return "\n".join(lines)
 
 
+def upcoming_boxing(target: date, limit: int = 6) -> list[tuple[date, str]]:
+    """Next boxing main bouts (date + fighters) from the box.live feed.
+
+    TheSportsDB misses many cards; this feed lists date and main bout
+    for the big cards. No start time, so date only.
+    """
+    import re as _re
+    url = "https://box.live/external-feeds/seconds-out-schedule-0619/"
+    try:
+        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(request, timeout=20) as response:
+            page = response.read().decode("utf-8", "ignore")
+    except Exception as exc:
+        print(f"Warning: boxing schedule failed: {exc}", file=sys.stderr)
+        return []
+    out = []
+    parts = _re.split(r"<h3[^>]*>(.*?)</h3>", page)
+    for i in range(1, len(parts) - 1, 2):
+        label = _re.sub(r"<[^>]+>", "", parts[i]).strip()
+        label = _re.sub(r"(\d+)(st|nd|rd|th)", r"\1", label)
+        try:
+            day = datetime.strptime(label, "%A %d %B %Y").date()
+        except ValueError:
+            continue
+        if day < target:
+            continue
+        for bout in _re.findall(r"<h4[^>]*>(.*?)</h4>", parts[i + 1], _re.S):
+            name = _re.sub(r"\s+", " ",
+                           _re.sub(r"<[^>]+>", "", bout)).strip()
+            name = name.replace(" vs ", " × ")
+            if name:
+                out.append((day, name))
+    return out[:limit]
+
+
 def daily_message(tz: ZoneInfo, tz_name: str, days_ahead: int = 0) -> str:
     now = datetime.now(tz)
     target = now.date() + timedelta(days=days_ahead)
@@ -456,7 +491,15 @@ def daily_message(tz: ZoneInfo, tz_name: str, days_ahead: int = 0) -> str:
         # already finished (e.g. a 00:00 kickoff) but keep live ones.
         events = [e for e in events
                   if e["start"] + timedelta(hours=2) >= now]
-    return format_message(events, target, tz_name)
+    message = format_message(events, target, tz_name)
+    if "BOXING" in selected_competitions():
+        upcoming = upcoming_boxing(target)
+        if upcoming:
+            lines = ["", "🥊 أقرب نزالات البوكسينغ الجاية:"]
+            for day, name in upcoming:
+                lines.append(f"• {day.strftime('%d/%m')} | {name}")
+            message += "\n" + "\n".join(lines)
+    return message
 
 
 # --- Telegram ---
