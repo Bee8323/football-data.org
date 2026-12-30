@@ -272,10 +272,12 @@ def format_alert(event, now=None):
 def send_telegram(text):
     # بوت منفصل للتنبيهات، حتى يقدر يوقف أي بوت لحاله.
     token = os.environ.get("BEIN_TELEGRAM_BOT_TOKEN") or os.environ["TELEGRAM_BOT_TOKEN"]
-    # TELEGRAM_CHAT_ID may hold several ids separated by commas,
-    # e.g. his own chat plus a group.
-    chat_ids = [c.strip() for c in os.environ["TELEGRAM_CHAT_ID"].split(",")
-                if c.strip()]
+    # Alerts go to Farah only, not the group: BEIN_TELEGRAM_CHAT_ID
+    # holds his own id, while TELEGRAM_CHAT_ID (him plus group) is
+    # only a fallback until that secret is set.
+    raw = (os.environ.get("BEIN_TELEGRAM_CHAT_ID", "").strip()
+           or os.environ["TELEGRAM_CHAT_ID"])
+    chat_ids = [c.strip() for c in raw.split(",") if c.strip()]
     for chat_id in chat_ids:
         req = urllib.request.Request(
             f"https://api.telegram.org/bot{token}/sendMessage",
