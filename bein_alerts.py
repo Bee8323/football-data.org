@@ -281,8 +281,14 @@ def send_telegram(text):
             f"https://api.telegram.org/bot{token}/sendMessage",
             data=json.dumps({"chat_id": chat_id, "text": text}).encode(),
             headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            resp.read()
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                resp.read()
+        except Exception as exc:
+            # One bad recipient (e.g. bot not in the group yet) must
+            # not kill the alert loop for everyone else.
+            print(f"Warning: send to {chat_id} failed: {exc}",
+                  file=sys.stderr, flush=True)
 
 
 def check_once(now, dry_run, sent):
@@ -318,7 +324,10 @@ def main():
     while True:
         now = (datetime.fromisoformat(fake_now.replace("Z", "+00:00"))
                if fake_now else datetime.now(timezone.utc))
-        sent = check_once(now, dry_run, sent)
+        try:
+            sent = check_once(now, dry_run, sent)
+        except Exception as exc:
+            print(f"Warning: check failed: {exc}", file=sys.stderr, flush=True)
         if fake_now or time.time() + 60 > deadline:
             break
         time.sleep(60)

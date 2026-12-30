@@ -387,6 +387,25 @@ def fetch_events(target: date, tz: ZoneInfo) -> list[dict]:
         thesportsdb_keys += [k for k in football_keys if k not in covered]
     events.extend(fetch_thesportsdb(target, tz, thesportsdb_keys))
 
+    if "BOXING" in selected:
+        # Fill boxing cards TheSportsDB misses from the box.live feed,
+        # so the bout shows on its day with fighters' names.
+        known = " ".join(e["title"].lower() for e in events
+                         if e["key"] == "BOXING")
+        for day, name in upcoming_boxing(target, limit=50):
+            if day != target:
+                continue
+            surnames = [p.strip().split()[-1].lower()
+                        for p in name.split(" × ")]
+            if surnames and any(s in known for s in surnames):
+                continue
+            start = datetime(day.year, day.month, day.day, 20, 0,
+                             tzinfo=ZoneInfo("America/New_York")
+                             ).astimezone(tz)
+            events.append({"key": "BOXING",
+                           "title": name + " (الساعة تقريبية)",
+                           "start": start})
+
     bein_exact_arab_channels(events, target, tz)
     channels_map = load_channels()
     for event in events:
@@ -492,13 +511,18 @@ def daily_message(tz: ZoneInfo, tz_name: str, days_ahead: int = 0) -> str:
         events = [e for e in events
                   if e["start"] + timedelta(hours=2) >= now]
     message = format_message(events, target, tz_name)
-    if "BOXING" in selected_competitions():
-        upcoming = upcoming_boxing(target)
-        if upcoming:
-            lines = ["", "🥊 أقرب نزالات البوكسينغ الجاية:"]
-            for day, name in upcoming:
+    if "BOXING" in selected_competitions() and target.weekday() == 6:
+        # Sunday: the week's boxing bouts. Other days, today's bout
+        # already appears in the day's events above.
+        week = [(day, name) for day, name in upcoming_boxing(target, 50)
+                if day < target + timedelta(days=7)]
+        lines = ["", "🥊 نزالات البوكسينغ هالأسبوع:"]
+        if week:
+            for day, name in week:
                 lines.append(f"• {day.strftime('%d/%m')} | {name}")
-            message += "\n" + "\n".join(lines)
+        else:
+            lines.append("• ما في نزالات بوكسينغ هالأسبوع.")
+        message += "\n" + "\n".join(lines)
     return message
 
 
@@ -635,7 +659,11 @@ def main() -> int:
         # TELEGRAM_CHAT_ID may hold several ids separated by commas,
         # e.g. his own chat plus a group.
         for target in [c.strip() for c in chat_id.split(",") if c.strip()]:
-            send_message(token, target, message)
+            try:
+                send_message(token, target, message)
+            except Exception as exc:
+                print(f"Warning: send to {target} failed: {exc}",
+                      file=sys.stderr)
         print("Daily message sent.")
         return 0
     run_bot(token, tz, tz_name)
