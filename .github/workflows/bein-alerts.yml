@@ -32,6 +32,7 @@ jobs:
         env:
           BEIN_TELEGRAM_BOT_TOKEN: ${{ secrets.BEIN_TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BEIN_TELEGRAM_CHAT_ID: ${{ secrets.BEIN_TELEGRAM_CHAT_ID }}
           TIMEZONE: Asia/Dubai
         run: python3 bein_alerts.py --loop 70
       - name: Save sent-alerts state
