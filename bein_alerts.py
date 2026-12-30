@@ -27,10 +27,12 @@ BASE = "https://www.beinsports.com/api/opta"
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; bein-alerts-bot/1.0)"}
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Dubai"))
 STATE_FILE = Path(__file__).resolve().parent / "sent.json"
-# نافذة التنبيه: قبل الحدث بـ 12 لـ 17 دقيقة (الهدف ربع ساعة).
-# وضع --loop بيفحص كل دقيقة فالنافذة الضيقة ما بتفوّت شي.
-WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "12"))
-WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "17"))
+# نافذة التنبيه: الهدف ربع ساعة قبل الحدث، بس النافذة أوسع
+# (3 لـ 20 دقيقة) لأنو تشغيلات GitHub بتتأخر وبتتكدس بالطابور،
+# ونافذة ضيقة كانت تفوّت التنبيه كليًا. التنبيه بيذكر الدقائق
+# الباقية فعليًا، وملف sent بيمنع التكرار.
+WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "3"))
+WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "20"))
 
 
 def http_get_json(url):
