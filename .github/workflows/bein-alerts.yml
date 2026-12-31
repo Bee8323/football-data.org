@@ -34,7 +34,7 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           BEIN_TELEGRAM_CHAT_ID: ${{ secrets.BEIN_TELEGRAM_CHAT_ID }}
           TIMEZONE: Asia/Dubai
-        run: python3 bein_alerts.py --loop 70
+        run: python3 bein_alerts.py --loop 58
       - name: Save sent-alerts state
         if: always()
         uses: actions/cache/save@v4
