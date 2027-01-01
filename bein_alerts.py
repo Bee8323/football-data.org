@@ -280,6 +280,7 @@ def send_telegram(text):
     raw = (os.environ.get("BEIN_TELEGRAM_CHAT_ID", "").strip()
            or os.environ["TELEGRAM_CHAT_ID"])
     chat_ids = [c.strip() for c in raw.split(",") if c.strip()]
+    delivered = False
     for chat_id in chat_ids:
         req = urllib.request.Request(
             f"https://api.telegram.org/bot{token}/sendMessage",
@@ -288,11 +289,13 @@ def send_telegram(text):
         try:
             with urllib.request.urlopen(req, timeout=30) as resp:
                 resp.read()
+            delivered = True
         except Exception as exc:
             # One bad recipient (e.g. bot not in the group yet) must
             # not kill the alert loop for everyone else.
             print(f"Warning: send to {chat_id} failed: {exc}",
                   file=sys.stderr, flush=True)
+    return delivered
 
 
 def check_once(now, dry_run, sent):
@@ -308,8 +311,13 @@ def check_once(now, dry_run, sent):
         text = format_alert(event, now)
         if dry_run:
             print("---\n" + text, flush=True)
+            delivered = True
         else:
-            send_telegram(text)
+            delivered = send_telegram(text)
+        if not delivered:
+            # Do not mark as sent: retry on the next check while
+            # the event is still inside the alert window.
+            continue
         sent.update(event["ids"])
         if not dry_run:
             save_sent(sent)
@@ -324,6 +332,12 @@ def main():
         idx = sys.argv.index("--loop")
         loop_minutes = int(sys.argv[idx + 1]) if idx + 1 < len(sys.argv) else 70
     sent = load_sent()
+    if os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch" \
+            and not dry_run:
+        # Manual run = send one test message so delivery to Farah
+        # can be verified without waiting for a live event.
+        print("Manual run: sending test message.", flush=True)
+        send_telegram("✅ رسالة اختبار من بوت تنبيهات beIN")
     deadline = time.time() + loop_minutes * 60
     while True:
         now = (datetime.fromisoformat(fake_now.replace("Z", "+00:00"))
