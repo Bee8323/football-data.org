@@ -221,6 +221,7 @@ def fetch_thesportsdb(target: date, tz: ZoneInfo, keys: list[str]) -> list[dict]
 TVEVENTS_LEAGUES = {
     "English Premier League": "PL",
     "Spanish La Liga": "PD",
+    "Spanish LaLiga": "PD",
     "UEFA Champions League": "CL",
     "AFC Champions League": "AFC",
     "AFC Champions League Elite": "AFC",
@@ -234,10 +235,12 @@ def exact_channels(tv_channels: list[str]) -> dict:
         if channel.endswith("(Ara)"):
             name = channel.replace(" (Ara)", "").strip()
             # Only the numbered Arabic beIN channel, e.g. "beIN Sport 1".
-            # No TOD, no beIN Connect, no English-language channel.
-            if name.startswith("beIN Sports MENA ") and \
-                    name.rsplit(" ", 1)[-1].isdigit():
-                name = "beIN Sport " + name.rsplit(" ", 1)[-1]
+            # No TOD, no beIN Connect, no English-language channel, and
+            # no MAX channel (MAX 2 is not beIN Sport 2).
+            parts = name.split()
+            if parts[:3] == ["beIN", "Sports", "MENA"] and \
+                    len(parts) == 4 and parts[3].isdigit():
+                name = "beIN Sport " + parts[3]
                 if name not in arab:
                     arab.append(name)
         elif channel.endswith("(Fra)"):
@@ -357,7 +360,8 @@ def bein_exact_arab_channels(events: list[dict], target: date,
                 if name not in found:
                     found.append(name)
         if found:
-            event.setdefault("channels", {})["arab"] = sorted(found)
+            event.setdefault("channels",
+                             {"arab": [], "french": []})["arab"] = sorted(found)
             event["bein_arab_exact"] = True
 
 

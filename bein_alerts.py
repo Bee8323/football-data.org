@@ -33,6 +33,10 @@ STATE_FILE = Path(__file__).resolve().parent / "sent.json"
 # الباقية فعليًا، وملف sent بيمنع التكرار.
 WINDOW_MIN = int(os.environ.get("ALERT_WINDOW_MIN", "3"))
 WINDOW_MAX = int(os.environ.get("ALERT_WINDOW_MAX", "20"))
+# تعويض الفجوات: إذا ما كان في تشغيل شغال بنافذة التنبيه (تشغيل
+# تأخر بدايته على GitHub)، الحدث اللي بلّش من أقل من هالمدة
+# ولسا ما انبعت تنبيهه بينبعت متأخر بدل ما يضيع كليًا.
+CATCHUP_MINUTES = int(os.environ.get("ALERT_CATCHUP_MINUTES", "30"))
 
 
 def http_get_json(url):
@@ -155,14 +159,14 @@ def upcoming_live_events(now):
         events = []
     if not events:
         channels = arabic_channels()
-        start_after = now - timedelta(minutes=5)
+        start_after = now - timedelta(minutes=CATCHUP_MINUTES + 5)
         start_before = now + timedelta(minutes=WINDOW_MAX + 5)
         with ThreadPoolExecutor(max_workers=8) as pool:
             for result in pool.map(
                     lambda c: channel_events(c, start_after, start_before),
                     channels):
                 events.extend(result)
-    lo = now + timedelta(minutes=WINDOW_MIN)
+    lo = now - timedelta(minutes=CATCHUP_MINUTES)
     hi = now + timedelta(minutes=WINDOW_MAX)
     due = [e for e in events if lo <= e["start"] <= hi]
     # نفس الحدث على أكتر من قناة = تنبيه واحد بيجمع القنوات.
@@ -245,8 +249,10 @@ def format_alert(event, now=None):
         headline = "🔴 حدث لايف قريب"
     elif mins > 2:
         headline = f"🔴 حدث لايف بيبلش بعد {mins} دقيقة تقريبًا"
-    else:
+    elif mins >= -2:
         headline = "🔴 حدث لايف بلّش هلق"
+    else:
+        headline = f"🔴 حدث لايف بلّش من {-mins} دقيقة"
     lines = [
         headline,
         "",
